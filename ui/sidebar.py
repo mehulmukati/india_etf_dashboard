@@ -323,6 +323,11 @@ def build_sidebar() -> Dict:
         
         st.divider()
         
+        # Optional minimum annual return
+        apply_min_annual_return, min_annual_return = build_min_annual_return_filter()
+
+        st.divider()
+        
         # DMA filters
         above_50_dma, above_100_dma, above_200_dma = build_dma_filters()
         
@@ -331,11 +336,6 @@ def build_sidebar() -> Dict:
         # Category filter
         category = build_category_filter()
         
-        st.divider()
-        
-        # Optional minimum annual return
-        apply_min_annual_return, min_annual_return = build_min_annual_return_filter()
-
         st.divider()
 
         # Shared volume and traded-value calculation window + liquidity switch
