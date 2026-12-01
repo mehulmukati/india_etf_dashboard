@@ -251,7 +251,7 @@ def render_results_table(
         df: DataFrame with all calculated and filtered data (already sorted
             by rank for the selected metric)
         selected_metric: Currently selected metric used for ranking
-        use_container_width: Whether to use full container width
+        use_container_width: Whether to stretch table to full container width
         show_all_columns: If True, show all available columns; otherwise show only defaults
         volume_lookback_days: Lookback used for volume/traded-value labels
         prefer_highest_volume: Whether the liquidity switch is active
@@ -347,7 +347,7 @@ def render_results_table(
     # each row when the user re-sorts via column headers).
     st.dataframe(
         styler,
-        use_container_width=use_container_width,
+        width="stretch" if use_container_width else "content",
         hide_index=True
     )
 
@@ -382,7 +382,7 @@ def render_correlation_removal_notes(
         )
         st.dataframe(
             notes_df,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 

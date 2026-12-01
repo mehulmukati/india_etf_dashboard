@@ -170,18 +170,22 @@ def build_category_filter() -> str:
 
 def build_min_annual_return_filter() -> Tuple[bool, float]:
     """
-    Build optional minimum annual return filter (checked by default at 6.5%,
-    supporting negative thresholds down to -50%).
+    Build optional minimum annual return filter.
+
+    Unchecked by default so the initial result set matches the previous
+    default behavior (when 0.0% skipped filtering). When checked, defaults
+    to 6.5% and supports negative thresholds down to -50%.
     
     Returns:
         Tuple of (apply_min_annual_return, min_annual_return_decimal)
     """
     apply_filter = st.checkbox(
         "Filter by Min Annual Return",
-        value=True,
+        value=False,
         help=(
-            "Uncheck to skip the 12-month return filter (allows ETFs with "
-            "less than 12 months of history to appear)."
+            "Enable to filter ETFs by minimum 12-month return. Leave unchecked "
+            "to include all ETFs regardless of 12-month return (including ETFs "
+            "with less than 12 months of history)."
         ),
     )
 

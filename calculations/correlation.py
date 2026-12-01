@@ -251,9 +251,10 @@ def compute_correlation_matrix(
         combined = pd.DataFrame(mean_arr, index=cols, columns=cols)
 
     # Inadequate data -> 0.0 correlation; self-correlation -> 1.0
-    combined = combined.fillna(0.0)
-    np.fill_diagonal(combined.values, 1.0)
-    return combined
+    # Copy to a writable NumPy array for pandas 3.0 Copy-on-Write compatibility.
+    arr = combined.fillna(0.0).to_numpy(dtype=float, copy=True)
+    np.fill_diagonal(arr, 1.0)
+    return pd.DataFrame(arr, index=cols, columns=cols)
 
 
 def filter_correlated_etfs(
