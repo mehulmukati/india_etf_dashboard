@@ -7,7 +7,8 @@ from typing import List, Optional, Dict, Tuple
 from config import (
     DMA_PERIODS,
     RETURN_PERIODS_DAYS,
-    AVERAGE_RETURN_PERIODS
+    AVERAGE_RETURN_PERIODS,
+    MIN_ANNUAL_RETURN_DEFAULT_PCT,
 )
 
 
@@ -118,17 +119,30 @@ def calculate_average_metrics(df: pd.DataFrame, metric_type: str = 'return') -> 
 
 def apply_top_performer_filter(
     df: pd.DataFrame,
-    metric_column: str
+    metric_column: str,
+    prefer_highest_volume: bool = False
 ) -> pd.DataFrame:
     """
-    Apply "Top Performer" logic: keep only the best ETF per index_tracked.
+    Apply index-level selection: keep one representative ETF per index_tracked.
+
+    Index ranking is ALWAYS determined by the highest `metric_column` value
+    within each `index_tracked` (stored in `_index_rank_score` so downstream
+    sorting preserves the index rank order).
+
+    When `prefer_highest_volume` is False, the ETF with the highest
+    `metric_column` is displayed for each index.
+    When `prefer_highest_volume` is True, the ETF with the highest
+    `median_volume` (within the same pre-filtered index group, breaking ties
+    by `metric_column`) is displayed while keeping the index's rank intact.
 
     Args:
-        df: DataFrame with ETF data including metrics
-        metric_column: Column name to use for ranking
+        df: DataFrame with pre-filtered ETF data including metrics
+        metric_column: Column name to use for ranking indices
+        prefer_highest_volume: If True, swap to highest median_volume ETF
+            within the same index_tracked while preserving index rank order
 
     Returns:
-        Filtered DataFrame with only top performers per index
+        Filtered DataFrame with one ETF per index_tracked and `_index_rank_score`
     """
     if df.empty:
         return df
@@ -139,24 +153,37 @@ def apply_top_performer_filter(
     # Work on a copy to avoid modifying original
     result = df.copy()
 
-    # Drop rows where index_tracked is missing (optional but recommended)
+    # Drop rows where index_tracked is missing
     result = result.dropna(subset=['index_tracked'])
 
-    # Keep only rows where the metric is not NaN
+    # Keep only rows where the ranking metric is not NaN
     valid = result[result[metric_column].notna()]
 
     if valid.empty:
         # No valid data -> return empty DataFrame with same columns
         return pd.DataFrame(columns=result.columns)
 
-    # For each index_tracked, find the row index with the maximum metric value
-    idx = valid.groupby('index_tracked')[metric_column].idxmax()
+    # Step 1: Record each index's ranking score (highest selected metric in group)
+    index_rank_scores = valid.groupby('index_tracked')[metric_column].max()
 
-    # Select those rows from the original DataFrame (preserves all columns)
-    top_performers = result.loc[idx].reset_index(drop=True)
+    # Step 2: Select representative ETF per index_tracked
+    if prefer_highest_volume and 'median_volume' in valid.columns:
+        sorted_valid = valid.sort_values(
+            by=['median_volume', metric_column],
+            ascending=[False, False],
+            na_position='last'
+        )
+        top_performers = (
+            sorted_valid.drop_duplicates(subset=['index_tracked'], keep='first')
+            .copy()
+            .reset_index(drop=True)
+        )
+    else:
+        idx = valid.groupby('index_tracked')[metric_column].idxmax()
+        top_performers = result.loc[idx].copy().reset_index(drop=True)
 
+    top_performers['_index_rank_score'] = top_performers['index_tracked'].map(index_rank_scores)
     return top_performers
-
 
 
 def apply_dma_filter(
@@ -193,19 +220,21 @@ def apply_dma_filter(
 
 def apply_min_annual_return_filter(
     df: pd.DataFrame,
-    min_annual_return: float
+    min_annual_return: Optional[float],
+    apply_filter: bool = True
 ) -> pd.DataFrame:
     """
-    Apply minimum annual return filter.
+    Apply optional minimum 12-month return filter (supports negative thresholds).
     
     Args:
         df: DataFrame with ETF data
-        min_annual_return: Minimum 12-month annualized return (as decimal, e.g., 0.10 for 10%)
+        min_annual_return: Minimum 12-month return as decimal (e.g., 0.065 for 6.5%, -0.50 for -50%)
+        apply_filter: Whether the minimum annual return filter is enabled
         
     Returns:
         Filtered DataFrame
     """
-    if min_annual_return is None or min_annual_return == 0:
+    if not apply_filter or min_annual_return is None:
         return df
     
     result = df.copy()
@@ -275,34 +304,41 @@ def apply_all_filters(
     above_50_dma: bool = False,
     above_100_dma: bool = False,
     above_200_dma: bool = False,
-    min_annual_return: float = 0,
+    min_annual_return: float = MIN_ANNUAL_RETURN_DEFAULT_PCT / 100,
     category: str = 'All',
-    min_traded_value: float = 0
+    min_traded_value: float = 0,
+    apply_min_annual_return: bool = True,
+    prefer_highest_volume: bool = False
 ) -> pd.DataFrame:
     """
     Apply all filters in sequence.
     
     Args:
         df: DataFrame with ETF data and calculated metrics
-        selected_metric: Metric column for top performer selection
+        selected_metric: Metric column for index ranking
         above_50_dma: Filter for price > 50 DMA
         above_100_dma: Filter for price > 100 DMA
         above_200_dma: Filter for price > 200 DMA
-        min_annual_return: Minimum 12-month annualized return
+        min_annual_return: Minimum 12-month return (decimal, supports negative values)
         category: Category filter selection
         min_traded_value: Minimum average turnover over the selected lookback
+        apply_min_annual_return: Whether to apply the minimum annual return filter
+        prefer_highest_volume: Whether to swap to the highest median-volume ETF per index
         
     Returns:
-        Fully filtered DataFrame
+        Fully filtered DataFrame (with `_index_rank_score` attached for sorting)
     """
     result = df.copy()
     
     # Apply DMA filters
     result = apply_dma_filter(result, above_50_dma, above_100_dma, above_200_dma)
     
-    # Apply minimum annual return filter
-    if min_annual_return > 0:
-        result = apply_min_annual_return_filter(result, min_annual_return)
+    # Apply optional minimum annual return filter (prior to ranking)
+    result = apply_min_annual_return_filter(
+        result,
+        min_annual_return,
+        apply_filter=apply_min_annual_return
+    )
     
     # Apply category filter
     result = apply_category_filter(result, category)
@@ -311,8 +347,12 @@ def apply_all_filters(
     if min_traded_value > 0:
         result = apply_min_traded_value_filter(result, min_traded_value)
     
-    # Apply top performer filter LAST (after other filters narrow down the pool)
-    result = apply_top_performer_filter(result, selected_metric)
+    # Apply index-level selection LAST (after pre-filters narrow down the pool)
+    result = apply_top_performer_filter(
+        result,
+        selected_metric,
+        prefer_highest_volume=prefer_highest_volume
+    )
     
     return result
 
@@ -323,7 +363,8 @@ def sort_by_selected_metric(
     ascending: bool = False
 ) -> pd.DataFrame:
     """
-    Sort DataFrame by the selected metric.
+    Sort DataFrame by index rank score (if present) and selected metric.
+    Drops internal `_index_rank_score` column after sorting.
     
     Args:
         df: DataFrame to sort
@@ -334,15 +375,22 @@ def sort_by_selected_metric(
         Sorted DataFrame
     """
     if df.empty:
-        return df
+        return df.drop(columns=['_index_rank_score'], errors='ignore')
     
     result = df.copy()
     
-    # Handle NaN values - put them at the end
-    result = result.sort_values(
-        by=metric_column,
-        ascending=ascending,
-        na_position='last'
-    )
+    if '_index_rank_score' in result.columns:
+        result = result.sort_values(
+            by=['_index_rank_score', metric_column],
+            ascending=[ascending, ascending],
+            na_position='last'
+        )
+        result = result.drop(columns=['_index_rank_score'])
+    else:
+        result = result.sort_values(
+            by=metric_column,
+            ascending=ascending,
+            na_position='last'
+        )
     
     return result.reset_index(drop=True)

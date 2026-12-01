@@ -14,6 +14,11 @@ MASTER_CACHE_TTL = 86400  # 24 hours
 # Default risk-free rate (annualized, in percentage)
 DEFAULT_RISK_FREE_RATE = 0.065
 
+# Minimum annual return filter defaults (in percentage points)
+MIN_ANNUAL_RETURN_MIN_PCT = -50.0
+MIN_ANNUAL_RETURN_MAX_PCT = 500.0
+MIN_ANNUAL_RETURN_DEFAULT_PCT = 6.5
+
 # Rolling window for historical data (in calendar days).
 # Must comfortably exceed the longest trading-day lookback used anywhere in
 # calculations.py (252 trading days for 12m return/Sharpe/volatility), with
@@ -46,6 +51,23 @@ AVERAGE_RETURN_PERIODS = [
     {'name': 'Avg 9/12m', 'periods': [9, 12]},
     {'name': 'Avg 6/9/12m', 'periods': [6, 9, 12]}
 ]
+
+# Correlation calculation periods (in months)
+CORRELATION_PERIODS = [3, 6, 9, 12]
+
+# Average correlation period configurations.
+# Add new entries here (e.g. {'name': 'Avg 3/6M', 'periods': [3, 6]}) to
+# expose additional average correlation options seamlessly in the UI.
+CORRELATION_AVERAGE_PERIODS = [
+    {'name': 'Avg 3/6/9/12M', 'periods': [3, 6, 9, 12]},
+]
+
+# Correlation filter settings
+CORRELATION_MIN_OVERLAP_DAYS = 63  # Minimum 3-month / 63-trading-day floor
+CORRELATION_THRESHOLD_MIN = 0.75
+CORRELATION_THRESHOLD_MAX = 1.00
+CORRELATION_THRESHOLD_DEFAULT = 0.85
+CORRELATION_THRESHOLD_STEP = 0.01
 
 # Database table names
 TABLE_ETF_MASTER = "etf_master"

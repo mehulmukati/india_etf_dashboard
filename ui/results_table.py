@@ -141,7 +141,8 @@ def prepare_display_dataframe(
     df: pd.DataFrame,
     selected_metric: str,
     show_all_columns: bool = False,
-    volume_lookback_days: int = VOLUME_LOOKBACK_DEFAULT_DAYS
+    volume_lookback_days: int = VOLUME_LOOKBACK_DEFAULT_DAYS,
+    prefer_highest_volume: bool = False,
 ) -> pd.DataFrame:
     """
     Prepare the dataframe for display with proper column names and formatting.
@@ -150,6 +151,8 @@ def prepare_display_dataframe(
         df: DataFrame with all calculated metrics
         selected_metric: Currently selected metric used for ranking
         show_all_columns: If True, show all available columns; otherwise show only defaults
+        volume_lookback_days: Lookback used for volume/traded-value labels
+        prefer_highest_volume: If True, ensure Median Volume is visible in default view
         
     Returns:
         DataFrame ready for display with formatted column names
@@ -180,14 +183,23 @@ def prepare_display_dataframe(
         
         # Add the selected metric column if it exists and is not already in defaults
         if metric_col in display_df.columns and metric_col not in columns_to_show:
-            # Insert the metric column after Prem/Dis to NAV % (position 6)
             insert_pos = 3
             columns_to_show.insert(insert_pos, metric_col)
+
+        # When liquidity switch is active, surface Median Volume alongside Avg Traded Value
+        if prefer_highest_volume:
+            vol_col = column_mapping['median_volume']
+            turnover_col = column_mapping['avg_turnover']
+            if vol_col in display_df.columns and vol_col not in columns_to_show:
+                if turnover_col in columns_to_show:
+                    columns_to_show.insert(columns_to_show.index(turnover_col), vol_col)
+                else:
+                    columns_to_show.append(vol_col)
         
         # Filter to only columns that exist in the dataframe
         columns_to_show = [col for col in columns_to_show if col in display_df.columns]
 
-    result_df = display_df[columns_to_show]
+    result_df = display_df[columns_to_show].copy()
 
     # Add a plain rank number (1..N) as the first column. The incoming frame is
     # already sorted by rank for the selected metric, so position equals rank.
@@ -230,6 +242,7 @@ def render_results_table(
     use_container_width: bool = True,
     show_all_columns: bool = False,
     volume_lookback_days: int = VOLUME_LOOKBACK_DEFAULT_DAYS,
+    prefer_highest_volume: bool = False,
 ) -> None:
     """
     Render the results table with proper formatting and sorting.
@@ -241,6 +254,7 @@ def render_results_table(
         use_container_width: Whether to use full container width
         show_all_columns: If True, show all available columns; otherwise show only defaults
         volume_lookback_days: Lookback used for volume/traded-value labels
+        prefer_highest_volume: Whether the liquidity switch is active
     """
     if df.empty:
         st.warning("No ETFs match the selected filters.")
@@ -251,7 +265,8 @@ def render_results_table(
         df,
         selected_metric,
         show_all_columns,
-        volume_lookback_days
+        volume_lookback_days,
+        prefer_highest_volume=prefer_highest_volume,
     )
     
     # Format numeric columns
@@ -259,7 +274,7 @@ def render_results_table(
     dma_columns = ['50 DMA', '100 DMA', '200 DMA']
     volume_lookback_label = f'{volume_lookback_days}D Median Volume'
     traded_value_label = f'{volume_lookback_days}D Avg Traded Value'
-    volume_columns = [volume_lookback_label]
+    volume_columns = [volume_lookback_label, '1M Median Volume']
     no_decimal_currency_columns = [traded_value_label]
     date_columns = ['Close Price Date', 'NAV Date']
     
@@ -284,17 +299,6 @@ def render_results_table(
             elif internal == 'premium_discount_pct':
                 premium_discount_columns.append(col)
     
-    # Apply formatting using styler
-    def format_column(value, col_type):
-        if pd.isna(value):
-            return "N/A"
-        if col_type == 'currency':
-            return format_currency(value)
-        elif col_type == 'percentage':
-            return format_percentage(value)
-        else:
-            return format_number(value)
-    
     # Build one formatter mapping. Calling Styler.format repeatedly resets
     # formatters registered by earlier calls, so all column formatters must be
     # applied together.
@@ -310,7 +314,7 @@ def render_results_table(
         if col in display_df.columns:
             formatters[col] = lambda value: format_number(value, 2)
 
-    # Volumes are counts, so display the requested five-day volume with no decimals.
+    # Volumes are counts, so display with no decimals.
     for col in volume_columns:
         if col in display_df.columns:
             formatters[col] = lambda value: format_number(value, 0)
@@ -346,6 +350,41 @@ def render_results_table(
         use_container_width=use_container_width,
         hide_index=True
     )
+
+
+def render_correlation_removal_notes(
+    removed_etfs_df: pd.DataFrame,
+    threshold: float
+) -> None:
+    """
+    Render an expandable list at the bottom showing ETFs dropped due to
+    correlation >= threshold and all retained higher-ranked ETFs they
+    correlated with.
+
+    Args:
+        removed_etfs_df: DataFrame with columns ['etf_dropped', 'nse_code', 'correlated_etfs']
+        threshold: Selected correlation threshold
+    """
+    count = len(removed_etfs_df) if removed_etfs_df is not None else 0
+    noun = "ETF" if count == 1 else "ETFs"
+    headline = f"{count} {noun} removed due to correlation >= {threshold:.2f}"
+
+    with st.expander(headline, expanded=False):
+        if count == 0:
+            st.info("No ETFs were removed at the selected correlation threshold.")
+            return
+
+        notes_df = removed_etfs_df[['etf_dropped', 'correlated_etfs']].rename(
+            columns={
+                'etf_dropped': 'ETF Dropped',
+                'correlated_etfs': 'Correlated ETFs',
+            }
+        )
+        st.dataframe(
+            notes_df,
+            use_container_width=True,
+            hide_index=True,
+        )
 
 
 def render_summary_stats(df: pd.DataFrame) -> None:

@@ -3,7 +3,7 @@ Service layer for orchestrating data processing pipeline.
 Keeps app.py lean by encapsulating the main workflow logic.
 """
 import pandas as pd
-from typing import Dict, List
+from typing import Dict, Optional, Tuple
 from database.fetch_data import (
     fetch_etf_master,
     fetch_etf_nav,
@@ -13,7 +13,15 @@ from database.fetch_data import (
 )
 from calculations.metrics import calculate_all_metrics_for_etf
 from calculations.filters import apply_all_filters, sort_by_selected_metric, calculate_average_metrics
-from config import NSE_HOLIDAYS_SEGMENT
+from calculations.correlation import (
+    build_daily_returns_matrix,
+    compute_correlation_matrix,
+    filter_correlated_etfs,
+)
+from config import (
+    CORRELATION_THRESHOLD_DEFAULT,
+    NSE_HOLIDAYS_SEGMENT,
+)
 
 
 def load_all_data():
@@ -27,6 +35,24 @@ def load_all_data():
     nav_df = fetch_etf_nav()
     ohlc_df = fetch_etf_ohlc()
     return master_df, nav_df, ohlc_df
+
+
+def resolve_anchor_and_holidays(ohlc_df: pd.DataFrame) -> Tuple[pd.Timestamp, set]:
+    """
+    Derive the shared anchor trading date from the OHLC DataFrame and load
+    NSE holidays once so metrics and correlations use the exact same date grid.
+    """
+    if ohlc_df.empty or "trade_date" not in ohlc_df.columns:
+        data_max_date = None
+    else:
+        max_ts = pd.to_datetime(ohlc_df["trade_date"]).max()
+        data_max_date = max_ts.date() if pd.notna(max_ts) else None
+
+    anchor_date = pd.Timestamp(
+        get_last_trading_date(NSE_HOLIDAYS_SEGMENT, start_date=data_max_date)
+    )
+    holidays = get_nse_holidays(NSE_HOLIDAYS_SEGMENT)
+    return anchor_date, holidays
 
 
 def calculate_all_etf_metrics(
@@ -53,28 +79,12 @@ def calculate_all_etf_metrics(
         ohlc_df: OHLC data
         risk_free_rate: Risk-free rate for Sharpe calculation
         calculation_method: Period lookback methodology selected by the user
+        volume_lookback_days: Window (in rows) for volume/turnover stats
         
     Returns:
         DataFrame with all calculated metrics
     """
-    # Anchor is derived from the data we actually have, not from the
-    # calendar. The Supabase EOD job may not have landed today's close
-    # yet, so using date.today() would put every window one day ahead of
-    # the DB (and shift all lookback anchors by a day). Take the latest
-    # trade_date present in the cached OHLC frame and step back from it
-    # over weekends/holidays; this costs no extra Supabase call since the
-    # OHLC frame is already cached.
-    if ohlc_df.empty or "trade_date" not in ohlc_df.columns:
-        data_max_date = None
-    else:
-        max_ts = pd.to_datetime(ohlc_df["trade_date"]).max()
-        data_max_date = max_ts.date() if pd.notna(max_ts) else None
-
-    anchor_date = pd.Timestamp(
-        get_last_trading_date(NSE_HOLIDAYS_SEGMENT, start_date=data_max_date)
-    )
-
-    holidays = get_nse_holidays(NSE_HOLIDAYS_SEGMENT)
+    anchor_date, holidays = resolve_anchor_and_holidays(ohlc_df)
 
     metrics_list = []
     stale_etfs = []
@@ -113,7 +123,6 @@ def calculate_all_etf_metrics(
             f"({anchor_date.date()}) and were excluded: {', '.join(sorted(stale_etfs))}"
         )
 
-
     if not metrics_list:
         return pd.DataFrame()
     
@@ -126,18 +135,30 @@ def calculate_all_etf_metrics(
 
 def process_screener(
     results_df: pd.DataFrame,
-    filters: Dict
-) -> pd.DataFrame:
+    filters: Dict,
+    ohlc_df: Optional[pd.DataFrame] = None
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """
-    Apply all filters and sorting to the results.
-    
+    Apply all filters, index ranking, optional liquidity switch, and optional
+    correlation-based pruning in sequence.
+
+    Sequence:
+        1. Pre-filters (DMA, optional min_annual_return, category, min_traded_value)
+        2. Rank indices by selected_metric; optionally switch each index to its
+           highest median-volume ETF while keeping index rank order unchanged
+        3. If correlation pruning is enabled, compute correlation matrix strictly
+           on the surviving ETFs and drop lower-ranked ETFs with correlation >= threshold
+
     Args:
         results_df: DataFrame with calculated metrics
         filters: Dictionary of filter values from sidebar
+        ohlc_df: Raw OHLC DataFrame (used only when correlation filtering is enabled)
         
     Returns:
-        Filtered and sorted DataFrame
+        Tuple of (final_sorted_df, removed_etfs_df)
     """
+    empty_removed = pd.DataFrame(columns=['etf_dropped', 'nse_code', 'correlated_etfs'])
+
     filtered_df = apply_all_filters(
         df=results_df,
         selected_metric=filters['selected_metric'],
@@ -146,8 +167,38 @@ def process_screener(
         above_200_dma=filters['above_200_dma'],
         min_annual_return=filters['min_annual_return'],
         category=filters['category'],
-        min_traded_value=filters['min_traded_value']
+        min_traded_value=filters['min_traded_value'],
+        apply_min_annual_return=filters.get('apply_min_annual_return', True),
+        prefer_highest_volume=filters.get('prefer_highest_volume', False),
     )
     
     sorted_df = sort_by_selected_metric(filtered_df, filters['selected_metric'])
-    return sorted_df
+
+    if (
+        filters.get('remove_correlated_etfs', False)
+        and ohlc_df is not None
+        and not ohlc_df.empty
+        and len(sorted_df) > 1
+    ):
+        anchor_date, holidays = resolve_anchor_and_holidays(ohlc_df)
+        daily_returns_df = build_daily_returns_matrix(
+            ohlc_df=ohlc_df,
+            nse_codes=sorted_df['nse_code'].tolist(),
+            anchor_date=anchor_date,
+            holidays=holidays,
+        )
+        corr_matrix = compute_correlation_matrix(
+            daily_returns_df=daily_returns_df,
+            period_key=filters.get('correlation_period', 'avg_3_6_9_12m_corr'),
+            calculation_method=filters['calculation_method'],
+            anchor_date=anchor_date,
+            holidays=holidays,
+        )
+        deduped_df, removed_etfs_df = filter_correlated_etfs(
+            ranked_df=sorted_df,
+            corr_matrix=corr_matrix,
+            threshold=filters.get('correlation_threshold', CORRELATION_THRESHOLD_DEFAULT),
+        )
+        return deduped_df, removed_etfs_df
+
+    return sorted_df, empty_removed

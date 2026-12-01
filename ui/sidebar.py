@@ -4,11 +4,19 @@ UI module for building sidebar filter controls.
 import streamlit as st
 from typing import Dict, List, Tuple
 from config import (
+    CORRELATION_THRESHOLD_DEFAULT,
+    CORRELATION_THRESHOLD_MAX,
+    CORRELATION_THRESHOLD_MIN,
+    CORRELATION_THRESHOLD_STEP,
     DMA_PERIODS,
+    MIN_ANNUAL_RETURN_DEFAULT_PCT,
+    MIN_ANNUAL_RETURN_MAX_PCT,
+    MIN_ANNUAL_RETURN_MIN_PCT,
     VOLUME_LOOKBACK_DEFAULT_DAYS,
     VOLUME_LOOKBACK_MAX_DAYS,
     VOLUME_LOOKBACK_MIN_DAYS,
 )
+from calculations.correlation import get_available_correlation_options
 from calculations.filters import get_available_metric_options
 from calculations.metrics import (
     CALCULATION_METHOD_252_DAYS,
@@ -160,23 +168,36 @@ def build_category_filter() -> str:
     return selected
 
 
-def build_min_annual_return_filter() -> float:
+def build_min_annual_return_filter() -> Tuple[bool, float]:
     """
-    Build minimum annual return filter.
+    Build optional minimum annual return filter (checked by default at 6.5%,
+    supporting negative thresholds down to -50%).
     
     Returns:
-        Minimum annual return as decimal
+        Tuple of (apply_min_annual_return, min_annual_return_decimal)
     """
-    min_return_pct = st.number_input(
-        "Min Annual Return (%)",
-        min_value=-100.0,
-        max_value=500.0,
-        value=0.0,
-        step=1.0,
-        help="Minimum 12-month annualized return (can be negative)"
+    apply_filter = st.checkbox(
+        "Filter by Min Annual Return",
+        value=True,
+        help=(
+            "Uncheck to skip the 12-month return filter (allows ETFs with "
+            "less than 12 months of history to appear)."
+        ),
     )
-    
-    return min_return_pct / 100
+
+    if apply_filter:
+        min_return_pct = st.number_input(
+            "Min Annual Return (%)",
+            min_value=MIN_ANNUAL_RETURN_MIN_PCT,
+            max_value=MIN_ANNUAL_RETURN_MAX_PCT,
+            value=MIN_ANNUAL_RETURN_DEFAULT_PCT,
+            step=0.5,
+            help="Minimum 12-month return (can be negative, down to -50%)"
+        )
+    else:
+        min_return_pct = MIN_ANNUAL_RETURN_DEFAULT_PCT
+
+    return apply_filter, min_return_pct / 100
 
 
 def build_volume_lookback_selector() -> int:
@@ -188,6 +209,18 @@ def build_volume_lookback_selector() -> int:
         value=VOLUME_LOOKBACK_DEFAULT_DAYS,
         step=1,
         help="Number of recent trading days used for Median Volume and Avg Traded Value"
+    )
+
+
+def build_liquidity_switch() -> bool:
+    """Build toggle to switch to the highest median-volume ETF within each index."""
+    return st.checkbox(
+        "Prefer Highest Volume ETF per Index",
+        value=False,
+        help=(
+            "Keep index rankings based on the selected metric, but display the ETF "
+            "with the highest median volume (over the lookback above) within the same index."
+        ),
     )
 
 
@@ -207,6 +240,58 @@ def build_min_traded_value_filter() -> float:
     )
     
     return min_turnover
+
+
+def build_correlation_filter() -> Tuple[bool, str, float]:
+    """
+    Build correlation filter controls (toggle, period selector, threshold slider).
+
+    Returns:
+        Tuple of (remove_correlated_etfs, correlation_period_key, correlation_threshold)
+    """
+    st.subheader("Correlation Filter")
+
+    remove_correlated = st.checkbox(
+        "Remove Highly Correlated ETFs",
+        value=False,
+        help=(
+            "Sequentially drop lower-ranked ETFs whose daily return correlation with "
+            "any retained higher-ranked ETF is greater than or equal to the threshold."
+        ),
+    )
+
+    options = get_available_correlation_options()
+    labels = [opt['name'] for opt in options]
+    keys = [opt['key'] for opt in options]
+
+    default_key = 'avg_3_6_9_12m_corr'
+    default_index = keys.index(default_key) if default_key in keys else 0
+
+    if remove_correlated:
+        selected_label = st.selectbox(
+            "Correlation Period",
+            options=labels,
+            index=default_index,
+            help=(
+                "Lookback window for daily return correlation. Uses the selected "
+                "Calculation Method (252 Trading Days or Exact Calendar Months)."
+            ),
+        )
+        selected_key = keys[labels.index(selected_label)]
+
+        threshold = st.slider(
+            "Correlation Threshold",
+            min_value=CORRELATION_THRESHOLD_MIN,
+            max_value=CORRELATION_THRESHOLD_MAX,
+            value=CORRELATION_THRESHOLD_DEFAULT,
+            step=CORRELATION_THRESHOLD_STEP,
+            help="Drop lower-ranked ETFs with correlation >= this threshold",
+        )
+    else:
+        selected_key = keys[default_index]
+        threshold = CORRELATION_THRESHOLD_DEFAULT
+
+    return remove_correlated, selected_key, threshold
 
 
 def build_sidebar() -> Dict:
@@ -244,18 +329,24 @@ def build_sidebar() -> Dict:
         
         st.divider()
         
-        # Minimum annual return
-        min_annual_return = build_min_annual_return_filter()
+        # Optional minimum annual return
+        apply_min_annual_return, min_annual_return = build_min_annual_return_filter()
 
         st.divider()
 
-        # Shared volume and traded-value calculation window
+        # Shared volume and traded-value calculation window + liquidity switch
         volume_lookback_days = build_volume_lookback_selector()
+        prefer_highest_volume = build_liquidity_switch()
 
         st.divider()
         
         # Minimum traded value
         min_traded_value = build_min_traded_value_filter()
+
+        st.divider()
+
+        # Correlation filter
+        remove_correlated_etfs, correlation_period, correlation_threshold = build_correlation_filter()
         
         st.divider()
         
@@ -274,8 +365,13 @@ def build_sidebar() -> Dict:
             'above_100_dma': above_100_dma,
             'above_200_dma': above_200_dma,
             'category': category,
+            'apply_min_annual_return': apply_min_annual_return,
             'min_annual_return': min_annual_return,
             'volume_lookback_days': volume_lookback_days,
+            'prefer_highest_volume': prefer_highest_volume,
             'min_traded_value': min_traded_value,
+            'remove_correlated_etfs': remove_correlated_etfs,
+            'correlation_period': correlation_period,
+            'correlation_threshold': correlation_threshold,
             'show_all_columns': show_all_columns
         }
