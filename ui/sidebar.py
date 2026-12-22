@@ -257,7 +257,7 @@ def build_correlation_filter() -> Tuple[bool, str, float]:
 
     remove_correlated = st.checkbox(
         "Remove Highly Correlated ETFs",
-        value=False,
+        value=True,
         help=(
             "Sequentially drop lower-ranked ETFs whose daily return correlation with "
             "any retained higher-ranked ETF is greater than or equal to the threshold."
